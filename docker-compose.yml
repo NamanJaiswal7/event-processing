@@ -1,0 +1,117 @@
+version: '3.8'
+
+services:
+  # PostgreSQL Database
+  postgres:
+    image: postgres:15-alpine
+    container_name: events_postgres
+    environment:
+      POSTGRES_DB: events_db
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: postgres123
+    ports:
+      - "5432:5432"
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+      - ./scripts/init.sql:/docker-entrypoint-initdb.d/init.sql
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    networks:
+      - event_network
+
+  # Redis for Queue Management
+  redis:
+    image: redis:7-alpine
+    container_name: events_redis
+    ports:
+      - "6379:6379"
+    volumes:
+      - redis_data:/data
+    command: redis-server --appendonly yes
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    networks:
+      - event_network
+
+  # Event Producer Service
+  producer:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: events_producer
+    command: npm run start:producer
+    environment:
+      - NODE_ENV=production
+      - POSTGRES_HOST=postgres
+      - POSTGRES_PORT=5432
+      - POSTGRES_DB=events_db
+      - POSTGRES_USER=postgres
+      - POSTGRES_PASSWORD=postgres123
+      - REDIS_HOST=redis
+      - REDIS_PORT=6379
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    networks:
+      - event_network
+
+  # Event Consumer Service
+  consumer:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: events_consumer
+    command: npm run start:consumer
+    environment:
+      - NODE_ENV=production
+      - POSTGRES_HOST=postgres
+      - POSTGRES_PORT=5432
+      - POSTGRES_DB=events_db
+      - POSTGRES_USER=postgres
+      - POSTGRES_PASSWORD=postgres123
+      - REDIS_HOST=redis
+      - REDIS_PORT=6379
+      - QUEUE_CONCURRENCY=10
+      - BATCH_SIZE=100
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    networks:
+      - event_network
+
+  # Metrics Server
+  metrics:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: events_metrics
+    command: npm run start:metrics
+    ports:
+      - "9090:9090"
+    environment:
+      - NODE_ENV=production
+      - METRICS_PORT=9090
+      - POSTGRES_HOST=postgres
+      - REDIS_HOST=redis
+    depends_on:
+      - redis
+    networks:
+      - event_network
+
+volumes:
+  postgres_data:
+  redis_data:
+
+networks:
+  event_network:
+    driver: bridge
